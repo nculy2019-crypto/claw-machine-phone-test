@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>迷途娃娃机</title>
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status, #status-splash, #status-progress {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+#status, #status-splash {
+	top: 0;
+	bottom: 0;
+}
+
+#status {
+	background-color: #242424;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	visibility: hidden;
+}
+
+#status-splash {
+	max-height: 100%;
+	max-width: 100%;
+	margin: auto;
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-splash.fullsize--true {
+	height: 100%;
+	width: 100%;
+	object-fit: contain;
+}
+
+#status-splash.use-filter--false {
+	image-rendering: pixelated;
+}
+
+#status-progress, #status-notice {
+	display: none;
+}
+
+#status-progress {
+	bottom: 10%;
+	width: 50%;
+	margin: 0 auto;
+}
+
+#status-notice {
+	background-color: #5b3943;
+	border-radius: 0.5rem;
+	border: 1px solid #9b3943;
+	color: #e0e0e0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	line-height: 1.3;
+	margin: 0 2rem;
+	overflow: hidden;
+	padding: 1rem;
+	text-align: center;
+	z-index: 1;
+}
+		</style>
+		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+<meta name='robots' content='noindex, nofollow'>
+<style>html, body, canvas { touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }</style>
+<script>
+// 2026-12-28 手机：主要靠手指点的才算手机。画布精度最多到 gameDpr 倍（iPhone 是 3 倍，太费），由 scripts/quality.gd 改
+window.gamePhone = matchMedia('(hover: none) and (pointer: coarse)').matches || /[?&]phone(&|$)/.test(location.search);
+window.gameDpr = window.gamePhone ? 1.5 : 9;
+(function () {
+	const d = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio') || Object.getOwnPropertyDescriptor(Window.prototype, 'devicePixelRatio');
+	if (d && d.get && d.configurable) {
+		Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: function () { return Math.min(d.get.call(window), window.gameDpr); } });
+	}
+})();
+// 刘海、圆角占掉的边：左、上、右、下，占整个画面的几分之几
+window.gameSafe = function () {
+	let e = document.getElementById('game-safe');
+	if (!e) {
+		e = document.createElement('div');
+		e.id = 'game-safe';
+		e.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+		document.body.appendChild(e);
+	}
+	const s = getComputedStyle(e), n = parseFloat;
+	return [n(s.paddingLeft) / innerWidth, n(s.paddingTop) / innerHeight, n(s.paddingRight) / innerWidth, n(s.paddingBottom) / innerHeight].join(',');
+};
+// 2026-12-29 手机测试版和原版放在同一个域名下，浏览器会把两边的存档放进同一个库。这里给手机版换个名字，绝不碰原版的存档。
+// 以后手机版并进正式版时，要删掉这一段。
+(function () {
+	const open = IDBFactory.prototype.open;
+	IDBFactory.prototype.open = function (name, version) {
+		if (name === '/userfs') name = '/userfs_phone_test';
+		return version === undefined ? open.call(this, name) : open.call(this, name, version);
+	};
+})();
+// 2026-12-24：Godot 4.8 每种材质都会编译“面光源”和“光照贴图”，网页上一种要多等一秒，游戏里没用这两样，先关掉。
+// 以后真用了 AreaLight3D 或 LightmapGI，要删掉这一段。
+if (window.WebGL2RenderingContext) {
+	const P = WebGL2RenderingContext.prototype, old = P.shaderSource;
+	P.shaderSource = function (shader, text) {
+		if (text.includes('DISABLE_LIGHT_AREA') && !text.slice(0, 3000).includes('#define DISABLE_LIGHT_AREA')) {
+			text = text.replace('\n', '\n#define DISABLE_LIGHT_AREA\n');
+		}
+		if (text.includes('DISABLE_LIGHTMAP') && !text.slice(0, 3000).includes('#define DISABLE_LIGHTMAP')) {
+			text = text.replace('\n', '\n#define DISABLE_LIGHTMAP\n');
+		}
+		return old.call(this, shader, text);
+	};
+}
+/*skip*/
+// 2026-12-29 iPhone 的 Safari 每收到一条画图指令都要转手一次，Godot 一帧发六千多条，一半是重复的（同一个设置再说一遍）。
+// 这里记住上次说过什么，一样的就不再发，画面不变。只在手机上开；gameSkip.on = false 就照原样全发。体检（check.gd）会两种都量。
+// 原件在 tools/gl_skip.js，改完跑 tools/put_gl_skip.ps1 放进 export_presets.cfg。这里不能出现双引号和反斜杠。
+window.gameSkip = { on: window.gamePhone, sent: 0, saved: 0, test: null };
+// 一帧里游戏真正在忙的时间，剩下的是等屏幕、等显卡
+if (window.gamePhone) (function () {
+	const G = window.gameSkip, next = window.requestAnimationFrame.bind(window);
+	G.busy = 0;
+	window.requestAnimationFrame = f => next(t => { const a = performance.now(); f(t); G.busy += performance.now() - a; });
+})();
+if (window.WebGL2RenderingContext) (function () {
+	const G = window.gameSkip, P = WebGL2RenderingContext.prototype, raw = {};
+	// real 开头的是显卡那边现在的样子，不带 real 的是 Godot 想要的。换模型、换缓冲、换程序都先记着，真要用时才说
+	let gl = null, vaoObj = null, realVao = null, unit = 0, realUnit = 0, program = null, realProgram = null, frame = null, frameKnown = false, arrayBuf = null, realBuf = null;
+	const none = { a: [], el: undefined, dirty: false }, base = {}, gen = {}, still = {};
+	let vao = none;
+	const vaos = new WeakMap(), units = [], caps = {}, uni = new WeakMap(), texs = new WeakMap(), misc = {};
+	const mine = c => { if (gl === null && c.canvas && c.canvas.id === 'canvas') gl = c; return c === gl; };
+	const attr = i => vao.a[i] || (vao.a[i] = {});
+	const flush = () => { if (realUnit !== unit) { raw.activeTexture.call(gl, 33984 + unit); realUnit = unit; } };
+	const needVao = () => { if (realVao !== vaoObj) { G.sent++; raw.bindVertexArray.call(gl, vaoObj); realVao = vaoObj; } };
+	const needBuf = () => { if (realBuf !== arrayBuf) { G.sent++; raw.bindBuffer.call(gl, 34962, arrayBuf); realBuf = arrayBuf; } };
+	const needProgram = () => { if (realProgram !== program) { G.sent++; raw.useProgram.call(gl, program); realProgram = program; } };
+	const needAll = () => {
+		flush();
+		needVao();
+		needBuf();
+		needProgram();
+		if (vao.dirty) {
+			vao.dirty = false;
+			for (let i = 0; i < vao.a.length; i++) {
+				const s = vao.a[i];
+				if (s && s.on !== undefined && s.on !== (s.real || 0)) {
+					G.sent++;
+					raw[s.on ? 'enableVertexAttribArray' : 'disableVertexAttribArray'].call(gl, i);
+					s.real = s.on;
+				}
+			}
+		}
+	};
+	// 只记着、不马上说的
+	const later = (k, f) => {
+		const o = raw[k] = P[k];
+		P[k] = function (a, b) {
+			if (!mine(this)) return o.call(this, a, b);
+			if (f(a, b) === false) { G.sent++; return o.call(this, a, b); }
+			if (G.on) { G.saved++; return; }
+			needAll();
+		};
+	};
+	const wrap = (k, f) => {
+		const o = P[k];
+		if (typeof o !== 'function') return;
+		raw[k] = o;
+		P[k] = function (a, b, c, d, e, g) {
+			if (mine(this)) {
+				const same = f(a, b, c, d, e, g) === true;
+				if (!G.on) needAll();
+				else if (same) {
+					G.saved++;
+					if (G.test) G.test(k, arguments, raw, flush);
+					return;
+				}
+			}
+			G.sent++;
+			return o.apply(this, arguments);
+		};
+	};
+	// 换贴图槽先记着，真要动贴图时才说
+	raw.activeTexture = P.activeTexture;
+	P.activeTexture = function (u) {
+		if (!mine(this)) return raw.activeTexture.call(this, u);
+		unit = u - 33984;
+		if (G.on) { if (realUnit !== unit) G.saved++; return; }
+		G.sent++;
+		realUnit = unit;
+		return raw.activeTexture.call(this, u);
+	};
+	// 每个函数记下新的说法；返回 true 就是和上次一样
+	later('bindVertexArray', a => {
+		vaoObj = a || null;
+		vao = a ? vaos.get(a) : none;
+		if (!vao) vaos.set(a, vao = { a: [], el: undefined, dirty: false });
+	});
+	wrap('deleteVertexArray', a => { if (a && a === realVao) realVao = null; if (a && a === vaoObj) { vaoObj = null; vao = none; } });
+	later('bindBuffer', (t, x) => {
+		x = x || null;
+		if (t === 34962) { arrayBuf = x; return; }
+		if (t === 34963) { if (vao.el === x) return; vao.el = x; needVao(); return false; }
+		if (gen[t] === x) return;
+		gen[t] = x;
+		return false;
+	});
+	wrap('deleteBuffer', x => {
+		if (!x) return;
+		needVao();
+		if (arrayBuf === x) arrayBuf = null;
+		if (realBuf === x) realBuf = null;
+		if (vao.el === x) vao.el = undefined;
+		for (const t in gen) if (gen[t] === x) gen[t] = undefined;
+		for (const i in base) if (base[i] === x) base[i] = undefined;
+	});
+	later('enableVertexAttribArray', i => { attr(i).on = 1; vao.dirty = true; });
+	later('disableVertexAttribArray', i => { attr(i).on = 0; vao.dirty = true; });
+	wrap('vertexAttribDivisor', (i, n) => { const s = attr(i); if (s.n === n) return true; s.n = n; needVao(); });
+	// 35345 是材质用的大块数字；别的种类不记
+	wrap('bindBufferBase', (t, i, x) => {
+		x = x || null;
+		const same = t === 35345 && base[i] === x && gen[t] === x;
+		gen[t] = x;
+		if (t === 35345) base[i] = x;
+		return same;
+	});
+	wrap('bindBufferRange', (t, i, x) => { gen[t] = x || null; if (t === 35345) base[i] = undefined; });
+	wrap('vertexAttribI4ui', (i, a, b, c, d) => {
+		const s = still[i];
+		if (s && s[0] === a && s[1] === b && s[2] === c && s[3] === d) return true;
+		still[i] = [a, b, c, d];
+	});
+	for (const k of Object.getOwnPropertyNames(P)) if (/^vertexAttrib([1-4]f|I4i|I4uiv)/.test(k)) wrap(k, i => { still[i] = undefined; });
+	const pointer = whole => (i, size, type, norm, stride, off) => {
+		if (whole) { off = stride; stride = norm; norm = false; }
+		const s = attr(i);
+		if (arrayBuf && s.b === arrayBuf && s.w === whole && s.s === size && s.t === type && s.m === norm && s.r === stride && s.o === off) return true;
+		s.b = arrayBuf; s.w = whole; s.s = size; s.t = type; s.m = norm; s.r = stride; s.o = off;
+		needVao();
+		needBuf();
+	};
+	wrap('vertexAttribPointer', pointer(false));
+	wrap('vertexAttribIPointer', pointer(true));
+	later('useProgram', a => { program = a || null; });
+	wrap('bindTexture', (t, x) => {
+		x = x || null;
+		const s = units[unit] || (units[unit] = {});
+		if (s[t] === x) return true;
+		s[t] = x;
+		flush();
+	});
+	wrap('deleteTexture', x => { for (const s of units) if (s) for (const t in s) if (s[t] === x) s[t] = undefined; });
+	const param = (t, p, v) => {
+		const x = units[unit] && units[unit][t];
+		if (x) {
+			let s = texs.get(x);
+			if (!s) texs.set(x, s = {});
+			if (s[p] === v) return true;
+			s[p] = v;
+		}
+		flush();
+	};
+	wrap('texParameteri', param);
+	wrap('texParameterf', param);
+	for (const k of Object.getOwnPropertyNames(P))
+		if (/^(tex(Sub)?Image|texStorage|copyTex|compressedTex|generateMipmap|getTexParameter)/.test(k)) wrap(k, flush);
+	wrap('enable', c => { if (caps[c] === true) return true; caps[c] = true; });
+	wrap('disable', c => { if (caps[c] === false) return true; caps[c] = false; });
+	const keep = (name, key) => wrap(name, (a, b, c, d) => {
+		const s = misc[key];
+		if (s && s[0] === name && s[1] === a && s[2] === b && s[3] === c && s[4] === d) return true;
+		misc[key] = [name, a, b, c, d];
+	});
+	keep('blendFunc', 'func');
+	keep('blendFuncSeparate', 'func');
+	keep('blendEquation', 'eq');
+	keep('blendEquationSeparate', 'eq');
+	keep('cullFace', 'cull');
+	keep('depthFunc', 'depth');
+	keep('depthMask', 'mask');
+	// 材质里的数字：和上次给同一个位置的一样就不发
+	for (const k of Object.getOwnPropertyNames(P)) {
+		const mat = /^uniformMatrix([234])fv$/.test(k);
+		if (mat || /^uniform([1-4])(f|i|ui)v$/.test(k)) wrap(k, (loc, x, y, z, w) => {
+			if (!loc) return true;
+			if (mat && x) { uni.delete(loc); needProgram(); return; }
+			const v = mat ? y : x, from = (mat ? z : y) || 0, n = (mat ? w : z) || v.length - from;
+			let s = uni.get(loc);
+			if (s && s.length === n) {
+				let i = 0;
+				while (i < n && s[i] === v[from + i]) i++;
+				if (i === n) return true;
+			} else uni.set(loc, s = new Array(n));
+			for (let i = 0; i < n; i++) s[i] = v[from + i];
+			needProgram();
+		});
+		else if (/^uniform[1-4](f|i|ui)$/.test(k)) wrap(k, (loc, a, b, c, d) => {
+			if (!loc) return true;
+			const s = uni.get(loc);
+			if (s && s.one && s[0] === a && s[1] === b && s[2] === c && s[3] === d) return true;
+			const t = [a, b, c, d];
+			t.one = true;
+			uni.set(loc, t);
+			needProgram();
+		});
+	}
+	// 这两样 Godot 每帧都问，问一次就要停下来等。自己记得，直接答
+	wrap('bindFramebuffer', (t, x) => { if (t !== 36008) { frame = x || null; frameKnown = true; } });
+	wrap('deleteFramebuffer', x => { if (x && x === frame) frame = null; });
+	raw.getParameter = P.getParameter;
+	P.getParameter = function (p) {
+		if (mine(this)) {
+			if (G.on && p === 3089 && caps[3089] !== undefined) { G.saved++; return caps[3089]; }
+			if (G.on && p === 36006 && frameKnown) { G.saved++; return frame; }
+			needAll();
+		}
+		G.sent++;
+		return raw.getParameter.call(this, p);
+	};
+	// 真要画、要传数据了：把记着的都说出来
+	for (const k of Object.getOwnPropertyNames(P)) if (/^(draw(Elements|Arrays|Range)|buffer(Sub)?Data|copyBuffer|getBuffer|getVertex|getIndexed|(begin|end|pause|resume)TransformF|validateProgram)/.test(k)) wrap(k, () => { needAll(); if (G.look) G.look(gl, raw, vaoObj, program, vao, base, still); });
+	// 别的常用指令也数一下，不拦
+	for (const k of ['createBuffer', 'createVertexArray', 'fenceSync', 'deleteSync', 'getSyncParameter', 'clientWaitSync', 'viewport', 'blitFramebuffer', 'clear']) wrap(k, () => {});
+})();
+/*skip end*/
+</script>
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="status">
+			<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.png" alt="">
+			<progress id="status-progress"></progress>
+			<div id="status-notice"></div>
+		</div>
+
+		<script src="index.js"></script>
+		<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":24462604,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_THREADS_ENABLED = false;
+const engine = new Engine(GODOT_CONFIG);
+
+(function () {
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusNotice = document.getElementById('status-notice');
+
+	let initializing = true;
+	let statusMode = '';
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('An unknown error occurred.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+	}
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+			let serviceWorkerRegistrationPromise;
+			try {
+				serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
+			} catch (err) {
+				serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
+			}
+			// There's a chance that installing the service worker would fix the issue
+			Promise.race([
+				serviceWorkerRegistrationPromise.then((registration) => {
+					if (registration != null) {
+						return Promise.reject(new Error('Service worker already exists.'));
+					}
+					return registration;
+				}).then(() => engine.installServiceWorker()),
+				// For some reason, `getRegistration()` can stall
+				new Promise((resolve) => {
+					setTimeout(() => resolve(), 2000);
+				}),
+			]).then(() => {
+				// Reload if there was no error.
+				window.location.reload();
+			}).catch((err) => {
+				console.error('Error while registering service worker:', err);
+			});
+		} else {
+			// Display the message as usual
+			const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+			displayFailureNotice(missingMsg + missing.join('\n'));
+		}
+	} else {
+		setStatusMode('progress');
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					statusProgress.value = current;
+					statusProgress.max = total;
+				} else {
+					statusProgress.removeAttribute('value');
+					statusProgress.removeAttribute('max');
+				}
+			},
+		}).then(() => {
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+		</script>
+	</body>
+</html>
+

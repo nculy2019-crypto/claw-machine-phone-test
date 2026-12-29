@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>手机测速</title>
+<!-- 2026-12-29：分清是 Godot 慢还是手机自己在降速。这一页不含 Godot，只用浏览器自带的画图功能。
+     空白页都到不了 60，就是手机在限速（低电量模式、太烫）；空白页 60、画东西也 60，才说明是我们游戏太重。 -->
+<style>
+	body { margin: 0; min-height: 100vh; background: #4b2f5e; color: #fff4dc; font: 18px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+	main { max-width: 620px; margin: 0 auto; padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 20px max(20px, env(safe-area-inset-left)); }
+	h1 { font-size: 24px; margin: 0 0 8px; }
+	canvas { width: 100%; height: auto; display: block; margin: 12px 0; border-radius: 8px; background: #241c30; }
+	p { margin: 6px 0; }
+	b { font-size: 24px; font-variant-numeric: tabular-nums; }
+	button { font: inherit; color: #4b2f5e; background: #fff4dc; border: 0; border-radius: 8px; padding: 10px 22px; }
+</style>
+</head>
+<body>
+<main>
+	<h1>手机测速（不含 Godot）</h1>
+	<p id="say">正在测，大约十秒，先别碰屏幕。</p>
+	<p>空白页：<b id="a">…</b></p>
+	<p>画 160 件东西：<b id="b">…</b></p>
+	<p>算一道固定的题：<b id="c">…</b></p>
+	<canvas id="view" width="1221" height="480"></canvas>
+	<button id="again" hidden>再测一次</button>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+// 这么多秒里每秒画几次；busy 是脚本自己忙的毫秒数
+function run(seconds, draw) {
+	return new Promise(done => {
+		let first = 0, n = 0, busy = 0;
+		requestAnimationFrame(function step(t) {
+			if (!first) first = t; else n++;
+			const a = performance.now();
+			if (draw) draw(t / 1000);
+			busy += performance.now() - a;
+			if (t - first < seconds * 1000) requestAnimationFrame(step);
+			else done({ fps: n / (t - first) * 1000, busy: busy / (n + 1) });
+		});
+	});
+}
+
+// 固定的一道题，每次一样长：毫秒数越小手机越快。取五次里最快的
+function sum() {
+	let best = 1e9;
+	for (let k = 0; k < 5; k++) {
+		const t = performance.now();
+		let x = 1;
+		for (let i = 0; i < 1e7; i++) x = (Math.imul(x, 1664525) + i) | 0;
+		window.keep = x;
+		best = Math.min(best, performance.now() - t);
+	}
+	return best;
+}
+
+const gl = $('view').getContext('webgl2', { antialias: false, alpha: false });
+let draw = null;
+if (gl) {
+	const make = (type, code) => { const s = gl.createShader(type); gl.shaderSource(s, code); gl.compileShader(s); return s; };
+	const prog = gl.createProgram();
+	gl.attachShader(prog, make(gl.VERTEX_SHADER, `#version 300 es
+		layout(location=0) in vec3 p; uniform mat4 cam; uniform vec4 at; uniform vec4 turn; out vec3 n;
+		void main() { float s = turn.x, c = turn.y; mat3 r = mat3(c,0,-s, 0,1,0, s,0,c); n = r * p; gl_Position = cam * vec4(r * p * at.w + at.xyz, 1.0); }`));
+	gl.attachShader(prog, make(gl.FRAGMENT_SHADER, `#version 300 es
+		precision highp float; in vec3 n; uniform vec4 tint; uniform vec4 sun; out vec4 o;
+		void main() { vec3 m = normalize(n); o = vec4(tint.rgb * (0.4 + 0.6 * max(dot(m, sun.xyz), 0.0)), 1.0); }`));
+	gl.linkProgram(prog);
+	const at = {};
+	for (const k of ['cam', 'at', 'turn', 'tint', 'sun']) at[k] = gl.getUniformLocation(prog, k);
+	const pts = [], idx = [], R = 18, C = 26;                 // 一件约九百个三角形，和游戏里的道具差不多
+	for (let i = 0; i <= R; i++) for (let j = 0; j <= C; j++) {
+		const u = i / R * Math.PI, v = j / C * Math.PI * 2;
+		pts.push(Math.sin(u) * Math.cos(v), Math.cos(u), Math.sin(u) * Math.sin(v));
+		if (i < R && j < C) { const q = i * (C + 1) + j; idx.push(q, q + 1, q + C + 1, q + 1, q + C + 2, q + C + 1); }
+	}
+	const things = [];
+	for (let i = 0; i < 160; i++) {                          // 每件都有自己的一份数据，和游戏一样要来回换
+		const vao = gl.createVertexArray();
+		gl.bindVertexArray(vao);
+		gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+		gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pts), gl.STATIC_DRAW);
+		gl.enableVertexAttribArray(0);
+		gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+		gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+		gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+		things.push({ vao, x: (i % 20) - 9.5, y: (i / 20 | 0) - 3.5, c: [[0.85, 0.35, 0.5], [0.95, 0.75, 0.2], [0.2, 0.5, 0.8], [0.35, 0.65, 0.3]][i % 4] });
+	}
+	const f = 1.6, a = 1221 / 480, near = 0.1, far = 60, z = -9;
+	const cam = new Float32Array([f / a, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]);
+	draw = t => {
+		gl.viewport(0, 0, 1221, 480);
+		gl.enable(gl.DEPTH_TEST);
+		gl.enable(gl.CULL_FACE);
+		gl.frontFace(gl.CW);
+		gl.clearColor(0.14, 0.11, 0.19, 1);
+		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+		for (const o of things) {
+			gl.useProgram(prog);
+			gl.uniformMatrix4fv(at.cam, false, cam);
+			gl.uniform4f(at.sun, 0.4, 0.8, 0.45, 0);
+			gl.bindVertexArray(o.vao);
+			gl.uniform4f(at.at, o.x * 0.95, o.y * 1.1 + Math.sin(t * 2 + o.x) * 0.1, z, 0.42);
+			gl.uniform4f(at.turn, Math.sin(t + o.x), Math.cos(t + o.x), 0, 0);
+			gl.uniform4f(at.tint, o.c[0], o.c[1], o.c[2], 1);
+			gl.drawElements(gl.TRIANGLES, idx.length, gl.UNSIGNED_SHORT, 0);
+		}
+	};
+}
+
+async function test() {
+	$('again').hidden = true;
+	$('say').textContent = '正在测，大约十秒，先别碰屏幕。';
+	for (const k of 'abc') $(k).textContent = '…';
+	await wait(600);
+	const c1 = sum();
+	const blank = await run(3, null);
+	$('a').textContent = Math.round(blank.fps) + ' 帧';
+	const full = draw ? await run(5, draw) : null;
+	$('b').textContent = full ? Math.round(full.fps) + ' 帧' : '这台手机画不了';
+	const c2 = sum();
+	$('c').textContent = c1.toFixed(0) + ' / ' + c2.toFixed(0) + ' 毫秒';
+	$('say').textContent = blank.fps < 45
+		? '空白页都到不了 60 帧：手机现在在限速，多半是低电量模式，或者太烫了。'
+		: c1 > 60 ? '没有限帧，但算题很慢：浏览器多半关掉了代码加速（http 网址会这样）。'
+		: full && full.fps < 45 ? '空白页很顺，画东西才慢。' : '手机状态正常，代码加速也开着。';
+	$('again').hidden = false;
+	const text = `测速页（不含 Godot）\n${navigator.userAgent}\n空白页 ${blank.fps.toFixed(1)} 帧｜画 160 件 ${full ? full.fps.toFixed(1) + ' 帧，脚本忙 ' + full.busy.toFixed(2) + ' 毫秒' : '画不了'}｜算题 前 ${c1.toFixed(1)} 后 ${c2.toFixed(1)} 毫秒`;
+	if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname)) fetch('/report', { method: 'POST', body: text }).catch(() => {});
+}
+$('again').onclick = test;
+test();
+</script>
+</body>
+</html>
