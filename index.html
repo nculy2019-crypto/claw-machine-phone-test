@@ -176,7 +176,19 @@ window.gameSkip = { on: window.gamePhone, sent: 0, saved: 0, test: null };
 if (window.gamePhone) (function () {
 	const G = window.gameSkip, next = window.requestAnimationFrame.bind(window);
 	G.busy = 0;
-	window.requestAnimationFrame = f => next(t => { const a = performance.now(); f(t); G.busy += performance.now() - a; });
+	// cap：最多一秒几帧，0 是不管（pace.gd 改）。按屏幕刷新的整数倍跳，每帧隔得一样久
+	G.cap = 0;
+	let was = 0;
+	window.requestAnimationFrame = f => {
+		const go = t => {
+			if (G.cap && t >= was && t - was < 1000 / G.cap - 4) { next(go); return; }
+			was = t;
+			const a = performance.now();
+			f(t);
+			G.busy += performance.now() - a;
+		};
+		return next(go);
+	};
 })();
 if (window.WebGL2RenderingContext) (function () {
 	const G = window.gameSkip, P = WebGL2RenderingContext.prototype, raw = {};
@@ -399,7 +411,7 @@ if (window.WebGL2RenderingContext) (function () {
 
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":23943904,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":23945040,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 
